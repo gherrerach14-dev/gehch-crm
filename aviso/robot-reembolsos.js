@@ -14,7 +14,7 @@
 const admin = require("firebase-admin");
 const { chromium } = require("playwright");
 
-const VERSION = 10;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
+const VERSION = 11;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
 const MODO = String(process.env.MODO || "").trim().toLowerCase();
 const URL_JUST = process.env.JUST_URL || "https://app.segurosreservas.com/RefundJust/home/index?idnumber=";
 const MAX_ARCHIVO = 5 * 1024 * 1024, MAX_TOTAL = 25 * 1024 * 1024;
@@ -30,11 +30,32 @@ const fF = (s) => String(s || "").slice(0, 10).split("-").reverse().join("/");
 
 class Alto extends Error {}   // motivo claro para no enviar
 
+// Avisos al celular: se confirma que ntfy los recibió y se reintenta hasta 4 veces (un aviso perdido = un cliente esperando)
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 async function ntfy(tema, titulo, mensaje, extra = {}) {
-  try { await fetch("https://ntfy.sh/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic: tema, title: titulo, message: mensaje, click: "https://gherrerach14-dev.github.io/gehch-crm/ultimo.html", ...extra }) }); } catch (e) { console.log("ntfy falló:", e.message); }
+  const cuerpo = JSON.stringify({ topic: tema, title: titulo, message: String(mensaje).slice(0, 3800), click: "https://gherrerach14-dev.github.io/gehch-crm/ultimo.html", ...extra });
+  for (let i = 1; i <= 4; i++) {
+    try { const r = await fetch("https://ntfy.sh/", { method: "POST", headers: { "Content-Type": "application/json" }, body: cuerpo }); if (r.ok) { console.log(`  aviso al celular: entregado${i > 1 ? ` (intento ${i})` : ""}`); return true; } console.log(`  aviso al celular: ntfy respondió ${r.status} (intento ${i})`); }
+    catch (e) { console.log(`  aviso al celular: sin conexión (intento ${i})`); }
+    await esperar(5000 * i);
+  }
+  console.log("  ⚠️ AVISO NO ENTREGADO después de 4 intentos"); return false;
 }
 async function ntfyFoto(tema, nombre, png) {
-  try { await fetch("https://ntfy.sh/" + tema, { method: "PUT", headers: { "Filename": nombre }, body: png }); } catch (e) { console.log("ntfy foto falló:", e.message); }
+  for (let i = 1; i <= 3; i++) {
+    try { const r = await fetch("https://ntfy.sh/" + tema, { method: "PUT", headers: { "Filename": nombre }, body: png }); if (r.ok) return true; console.log(`  foto: ntfy respondió ${r.status} (intento ${i})`); } catch (e) { console.log(`  foto: sin conexión (intento ${i})`); }
+    await esperar(5000 * i);
+  }
+  return false;
+}
+// Motivo resumido SIN datos del cliente, para el registro público de GitHub
+function motivoCorto(m) {
+  const t = String(m || "");
+  const tabla = [[/CUENTA DIFERENTE/, "la cuenta del cliente es diferente a las varias registradas en Reservas"], [/cédula válida/, "cédula del titular inválida en el CRM"], [/no mostró pólizas/, "Just no mostró pólizas para la cédula"], [/no aparece en Just/, "la póliza no aparece en Just"],
+    [/paciente/, "no se identificó al paciente en la lista de Reservas"], [/no tiene servicios|fecha válida|no tiene monto/, "servicio incompleto (fecha o monto)"], [/no existe en la lista de Reservas|lista de procedimientos/, "tipo de servicio no reconocido por Reservas"],
+    [/no aceptó el servicio/, "Reservas no aceptó un servicio"], [/Forma de pago/, "Reservas no habilitó la forma de pago"], [/bancos|cuenta|banco|moneda/i, "problema con la cuenta de depósito"],
+    [/documento/, "problema con los documentos"], [/MB/, "documentos muy pesados"], [/Enviar/, "Reservas no habilitó «Enviar»"], [/error técnico/, "error técnico"]];
+  const f = tabla.find(([re]) => re.test(t)); return f ? f[1] : "otro motivo (ver aviso en ntfy o en el CRM)";
 }
 
 // El paciente del portal → la opción de Reservas con más palabras en común (debe ser clara, si no, se detiene)
@@ -112,7 +133,7 @@ async function diagnostico(page) {
 
 async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
   const ctx = await browser.newContext({ bypassCSP: true, viewport: { width: 420, height: 900 }, locale: "es-DO", timezoneId: "America/Santo_Domingo" });
-  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000);
+  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "";
   if (process.env.DEBUG) { page.on("pageerror", e => console.log("  PAGEERROR", e.message)); page.on("console", m => console.log("  CONSOLE", m.text())); }
   const t0 = Date.now(); const paso = (t) => { if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
   page.on("dialog", async d => { alertas.push(d.message()); await d.accept().catch(() => {}); });
@@ -193,13 +214,16 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
       const bancoP = P.banco ? (elegirTexto(P.banco, bancos.map(o => o.t)) || bancos.find(o => tokens(P.banco).length && tokens(P.banco).filter(t => !["BANCO"].includes(t)).every(t => norm(o.t).includes(t)))?.t
         || bancos.find(o => { const x = norm(o.t).replace(/BANCO| /g, ""), y = norm(P.banco).replace(/BANCO| /g, ""); return y.length > 2 && (x.startsWith(y) || y.startsWith(x.split(",")[0])); })?.t) : null;
       const orden = bancoP ? [bancos.find(o => o.t === bancoP)] : [...bancos].sort((a, b) => (/reservas/i.test(b.t) ? 1 : 0) - (/reservas/i.test(a.t) ? 1 : 0));
-      let hallada = null;
+      let hallada = null, distintas = null;
       if (await page.isChecked("#other-account")) await page.click("#other-account", { force: true });
       for (const b of orden) {
         await elegir(page, "#bank-list", b.v);
         const cs = await esperarOpciones(page, "#registered-accounts", 4000);
         if (!cs.length) continue;
-        if (numP) { const c = cs.find(c => dig(c.t).endsWith(ult4) || dig(c.v).endsWith(ult4)); if (c) { hallada = { b, c }; break; } continue; }
+        if (numP) { const c = cs.find(c => dig(c.t).endsWith(ult4) || dig(c.v).endsWith(ult4)); if (c) { hallada = { b, c }; break; }
+          // La cuenta que dio el cliente no es la registrada. Con UNA sola registrada en ese banco se usa la registrada y se avisa.
+          if (cs.length === 1) { hallada = { b, c: cs[0] }; notaCuenta = `Se usó la cuenta registrada en Reservas ••${(dig(cs[0].t) || dig(cs[0].v)).slice(-4)} (${b.t}), porque la que dio el cliente (••${ult4}) es diferente y Reservas ya tiene esa otra registrada.`; break; }
+          distintas = { b, cs }; continue; }
         if (cs.length > 1) throw new Alto(`el titular tiene ${cs.length} cuentas guardadas en ${b.t}; elija una a mano`);
         hallada = { b, c: cs[0] }; break;
       }
@@ -209,6 +233,10 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         if (!est.dis) { if (est.val !== hallada.c.v) await elegir(page, "#registered-accounts", hallada.c.v); }
         else if (est.val !== hallada.c.v) throw new Alto(`Reservas mostró la cuenta guardada en ${hallada.b.t}, pero no la dejó elegir (campo bloqueado)`);
         paso(`cuenta guardada en ${hallada.b.t}`);
+      } else if (distintas && distintas.cs.length > 1) {
+        // Cuenta distinta y Reservas tiene VARIAS guardadas en ese banco: no se adivina cuál
+        const reg = distintas.cs.map(c => "••" + (dig(c.t) || dig(c.v)).slice(-4)).join(", ");
+        throw new Alto(`CUENTA DIFERENTE A LA REGISTRADA. El cliente dio la cuenta ••${ult4} en ${distintas.b.t}, pero Reservas tiene registradas las cuentas ${reg} en ese banco para el titular. No se envió nada. Confirme con el cliente cuál usar y ponga ese número en el reclamo del portal: el robot lo somete solo`);
       } else {
         // 2) Cuenta nueva: «Ingresar otra cuenta» primero (Reservas limpia el banco al marcarla), luego banco, número, tipo y moneda
         if (P.cuentaRegistrada && !numP) throw new Alto("el cliente marcó «cuenta registrada», pero Reservas no muestra ninguna cuenta guardada para el titular");
@@ -259,7 +287,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
     page.off("request", verRed);
     await page.evaluate(t => { window.__redes = t; }, redes.slice(0, 6).join(" · ") || "ninguna").catch(() => {});
     const foto = await page.screenshot({ fullPage: true });
-    if (!real) return { prueba: true, foto, estado: (await diagnostico(page)).estado };
+    if (!real) return { prueba: true, foto, estado: (notaCuenta ? "⚠️ " + notaCuenta + "\n" : "") + (await diagnostico(page)).estado };
     paso("enviar"); // 7. Enviar y leer el número de solicitud
     const nAl = alertas.length;
     await antesDeEnviar();   // queda anotado ANTES de pulsar: si algo se corta después, nunca se reintenta (no duplicar)
@@ -272,7 +300,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
     }
     const foto2 = await page.screenshot({ fullPage: false });
     if (!numero) return { dudoso: true, foto: foto2, motivo: alertas.slice(nAl).join(" ") || "no apareció la confirmación con el número de solicitud" };
-    return { numero, foto: foto2 };
+    return { numero, foto: foto2, notaCuenta };
   } catch (e) { const dg = await diagnostico(page); e.foto = dg.foto; e.estado = dg.estado; throw e; }
   finally { await ctx.close().catch(() => {}); }
 }
@@ -299,6 +327,20 @@ async function main() {
     return true;
   });
   console.log(`Modo ${MODO}. Reclamos de Reservas por someter: ${cand.length}.`);
+  // ⏰ Alarma: reclamos de Reservas que siguen en «Recibido» más de 30 minutos sin someterse (se recuerda cada 2 horas, de 7 a. m. a 9 p. m.)
+  if (MODO === "real") {
+    const hora = Number(new Date(Date.now() - 4 * 3600e3).toISOString().slice(11, 13));
+    const atascados = snap.docs.filter((d) => { const r = d.data(), R = r.robot || {};
+      return r.estado === "Recibido" && /reservas/i.test(String(r.poliza && r.poliza.aseguradora || "")) && Number(r.creadoMs || 0) >= DESDE && !/\bprueba\b/i.test(String(r.comentario || ""))
+        && Date.now() - Number(r.creadoMs || 0) > 30 * 60e3 && R.estado !== "enviado" && Date.now() - Number(R.recordado || 0) > 2 * 3600e3; });
+    if (atascados.length && hora >= 7 && hora < 21) {
+      const lineas = atascados.map((d) => { const r = d.data(), R = r.robot || {}; const min = Math.round((Date.now() - Number(r.creadoMs)) / 60e3);
+        return `• ${r.clienteNombre || d.id} (${d.id}) · ${min >= 120 ? Math.round(min / 60) + " h" : min + " min"} · ${R.estado === "error" ? "motivo: " + R.motivo : R.estado === "dudoso" ? "REVISAR en Reservas si entró: " + (R.motivo || "") : "el robot aún no lo ha podido someter"}`; });
+      const ok = await ntfy(tema, `⏰ ${atascados.length} reclamo(s) de Reservas sin someter`, `${lineas.join("\n")}\n\nCorrija el reclamo en el portal (el robot lo reintenta solo) o sométalo a mano en Just y ponga el número en el CRM. Le recuerdo cada 2 horas hasta que se resuelva.`, { tags: ["alarm_clock"], priority: 5 });
+      if (ok) for (const d of atascados) await d.ref.update({ "robot.recordado": Date.now() }).catch(() => {});
+      console.log(`Alarma: ${atascados.length} reclamo(s) llevan más de 30 min sin someter.`);
+    }
+  }
   if (!cand.length) { if (MODO === "prueba") await ntfy(tema, "🧪 Prueba del robot de reembolsos", "El robot corrió bien, pero no hay reclamos de Seguros Reservas en «Recibido» para probar. Envíe uno de prueba desde su portal (escriba PRUEBA en el comentario) y vuelva a correrlo.", { tags: ["test_tube"] }); return; }
   const browser = await chromium.launch();
   let ok = 0, mal = 0;
@@ -310,44 +352,50 @@ async function main() {
       const nomCli = r.clienteNombre || cliRC.nombre || (cliCRM ? `${cliCRM.nombre || ""} ${cliCRM.apellido || ""}`.trim() : "cliente");
       const totales = {}; (r.procedimientos || []).forEach(p => { totales[p.moneda] = (totales[p.moneda] || 0) + Number(p.monto || 0); });
       const totTxt = Object.entries(totales).map(([m, v]) => mon(v, m)).join(" + ");
+      if (MODO === "real" && !(r.robot && r.robot.acuse)) {   // acuse: el robot ya lo vio (si este aviso no llega, algo anda mal)
+        await ntfy(tema, `📥 Reclamo recibido: ${nomCli}`, `${d.id} · ${(r.procedimientos || []).length} servicio(s) · ${totTxt}\nLo estoy sometiendo en Seguros Reservas. En unos minutos le aviso el resultado.`, { tags: ["inbox_tray"], priority: 2 });
+        const ac = Date.now(); await ref.update({ "robot.acuse": ac }).catch(() => {}); r.robot = { ...(r.robot || {}), acuse: ac };
+      }
+      console.log(`Reclamo ${d.id}: sometiendo…`);
       try {
         const cedula = dig(cliCRM && cliCRM.documento);
         if (cedula.length !== 11) throw new Alto("el titular no tiene cédula válida en el CRM (se necesita para entrar a Just – Reembolso)");
         const archivos = await archivosDe(ref);
         let pulsado = false;
-        const res = await someter(browser, r, cedula, archivos, MODO === "real", async () => { pulsado = true; await ref.update({ robot: { estado: "enviando", fecha: Date.now() } }); }).catch(e => { e.pulsado = pulsado; throw e; });
+        const res = await someter(browser, r, cedula, archivos, MODO === "real", async () => { pulsado = true; await ref.update({ robot: { ...(r.robot || {}), estado: "enviando", fecha: Date.now() } }); }).catch(e => { e.pulsado = pulsado; throw e; });
         if (res.prueba) {
           await ref.update({ "robot.prueba": ahora });
           await ntfy(tema, `🧪 Prueba del robot: reclamo ${d.id}`, `${nomCli} · ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt} · ${archivos.length} documento(s)\n\nSe llenó todo en Just – Reembolso SIN enviar. Revise la foto que llega a continuación.\n\n${res.estado || ""}`, { tags: ["test_tube"] });
           await ntfyFoto(tema, `prueba-${d.id}.png`, res.foto); ok++;
         } else if (res.numero) {
-          const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.`;   // el cliente lo ve en el portal y en el mensaje de aviso: sin términos internos
+          const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.${res.notaCuenta ? " El pago se depositará en la cuenta registrada en Reservas que termina en " + res.notaCuenta.match(/••(\d{4})/)[1] + "." : ""}`;   // el cliente lo ve en el portal y en el mensaje de aviso: sin términos internos
           await ref.update({ estado: "Enviado a aseguradora", liquidacion: { numeroAseg: res.numero }, notaAdmin: nota, actualizado: ahora,
-            historial: admin.firestore.FieldValue.arrayUnion({ estado: "Enviado a aseguradora", nota, fecha: ahora }), robot: { estado: "enviado", numero: res.numero, fecha: ahora } });
+            historial: admin.firestore.FieldValue.arrayUnion({ estado: "Enviado a aseguradora", nota, fecha: ahora }), robot: { ...(r.robot || {}), estado: "enviado", numero: res.numero, fecha: ahora } });
           const nombrePila = String(nomCli).split(" ")[0];
           // Plazo según Reservas: menos de RD$15,000 → 24 a 48 horas laborables; desde RD$15,000 → 5 a 7 días laborables
           const tasaUSD = Number(config.cobros && config.cobros.tasa) || 60;
           const enPesos = Number(totales.DOP || 0) + Number(totales.USD || 0) * tasaUSD;
           const plazo = enPesos < 15000 ? "Reservas responde normalmente en 24 a 48 horas laborables" : "Por el monto, Reservas responde normalmente en 5 a 7 días laborables";
-          const msgCli = `Hola, ${nombrePila}. Su reclamo de reembolso fue sometido a Seguros Reservas con la solicitud No. ${res.numero} (${totTxt}). ${plazo}; le avisamos en cuanto lo aprueben. También puede ver el estado en su portal de GEHCH.`;
-          await ntfy(tema, `✅ Reembolso sometido a Reservas · No. ${res.numero}`, `${nomCli} · paciente ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt}\n\nMensaje para el cliente (WhatsApp):\n${msgCli}`, { tags: ["white_check_mark"] });
-          ok++;
+          const cuentaCli = res.notaCuenta ? ` El pago se depositará en su cuenta registrada en Seguros Reservas que termina en ${res.notaCuenta.match(/••(\d{4})/)[1]}; si prefiere otra cuenta, avísenos.` : "";
+          const msgCli = `Hola, ${nombrePila}. Su reclamo de reembolso fue sometido a Seguros Reservas con la solicitud No. ${res.numero} (${totTxt}). ${plazo}; le avisamos en cuanto lo aprueben.${cuentaCli} También puede ver el estado en su portal de GEHCH.`;
+          await ntfy(tema, `✅ Reembolso sometido a Reservas · No. ${res.numero}`, `${nomCli} · paciente ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt}${res.notaCuenta ? "\n\n🏦 " + res.notaCuenta : ""}\n\nMensaje para el cliente (WhatsApp):\n${msgCli}`, { tags: ["white_check_mark"] });
+          ok++; console.log(`Reclamo ${d.id}: sometido.`);
         } else {
-          await ref.update({ robot: { estado: "dudoso", motivo: res.motivo, fecha: ahora } });
+          await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo: res.motivo, fecha: ahora } });
           await ntfy(tema, `⚠️ Reembolso de ${nomCli}: revisar en Reservas`, `El robot pulsó «Enviar» pero no vio el número de solicitud (${res.motivo}).\n\nNO se reintenta para no duplicarlo. Revise en Reservas si entró; si entró, ponga el número en el CRM; si no, sométalo a mano.`, { tags: ["warning"], priority: 4 });
           await ntfyFoto(tema, `dudoso-${d.id}.png`, res.foto); mal++;
         }
       } catch (e) {
         const motivo = e instanceof Alto ? e.message : "error técnico del robot: " + String(e.message || e).split("\n")[0].slice(0, 200);
         if (e.pulsado) {   // ya se había pulsado «Enviar»: no se sabe si entró → dudoso, sin reintento
-          await ref.update({ robot: { estado: "dudoso", motivo, fecha: ahora } }).catch(() => {});
+          await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo, fecha: ahora } }).catch(() => {});
           await ntfy(tema, `⚠️ Reembolso de ${nomCli}: revisar en Reservas`, `El robot pulsó «Enviar» y luego falló (${motivo}).\n\nNO se reintenta para no duplicarlo. Revise en Reservas si entró; si entró, ponga el número en el CRM; si no, sométalo a mano.`, { tags: ["warning"], priority: 4 });
           mal++; continue;
         }
-        if (MODO === "real") await ref.update({ robot: { estado: "error", motivo, fecha: ahora, version: VERSION } }).catch(() => {});
+        if (MODO === "real") await ref.update({ robot: { ...(r.robot || {}), estado: "error", motivo, fecha: ahora, version: VERSION } }).catch(() => {});
         if (e.foto) await ntfyFoto(tema, `error-${d.id}.png`, e.foto);
         await ntfy(tema, `🤖 No sometí el reembolso de ${nomCli}`, `${MODO === "prueba" ? "(Prueba) " : ""}Motivo: ${motivo}${e.estado ? "\n\n" + e.estado : ""}\n\nNo se envió nada a Reservas. El reclamo sigue en «Recibido» en el CRM: corríjalo o sométalo a mano. Si lo corrige en el portal, el robot lo vuelve a intentar solo.`, { tags: ["robot"], priority: 4 });
-        mal++; console.log(`Reclamo ${d.id}: no enviado (${e instanceof Alto ? "motivo de negocio" : "error técnico"}).`);
+        mal++; console.log(`Reclamo ${d.id}: no enviado. Motivo: ${motivoCorto(motivo)}.`);
       }
     }
   } finally { await browser.close(); }
