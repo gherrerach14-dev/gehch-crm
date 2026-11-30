@@ -14,7 +14,7 @@
 const admin = require("firebase-admin");
 const { chromium } = require("playwright");
 
-const VERSION = 11;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
+const VERSION = 12;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
 const MODO = String(process.env.MODO || "").trim().toLowerCase();
 const URL_JUST = process.env.JUST_URL || "https://app.segurosreservas.com/RefundJust/home/index?idnumber=";
 const MAX_ARCHIVO = 5 * 1024 * 1024, MAX_TOTAL = 25 * 1024 * 1024;
@@ -133,7 +133,7 @@ async function diagnostico(page) {
 
 async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
   const ctx = await browser.newContext({ bypassCSP: true, viewport: { width: 420, height: 900 }, locale: "es-DO", timezoneId: "America/Santo_Domingo" });
-  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "";
+  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "", cuentaUsada = null;
   if (process.env.DEBUG) { page.on("pageerror", e => console.log("  PAGEERROR", e.message)); page.on("console", m => console.log("  CONSOLE", m.text())); }
   const t0 = Date.now(); const paso = (t) => { if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
   page.on("dialog", async d => { alertas.push(d.message()); await d.accept().catch(() => {}); });
@@ -222,7 +222,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         if (!cs.length) continue;
         if (numP) { const c = cs.find(c => dig(c.t).endsWith(ult4) || dig(c.v).endsWith(ult4)); if (c) { hallada = { b, c }; break; }
           // La cuenta que dio el cliente no es la registrada. Con UNA sola registrada en ese banco se usa la registrada y se avisa.
-          if (cs.length === 1) { hallada = { b, c: cs[0] }; notaCuenta = `Se usó la cuenta registrada en Reservas ••${(dig(cs[0].t) || dig(cs[0].v)).slice(-4)} (${b.t}), porque la que dio el cliente (••${ult4}) es diferente y Reservas ya tiene esa otra registrada.`; break; }
+          if (cs.length === 1) { hallada = { b, c: cs[0], distinta: true }; break; }
           distintas = { b, cs }; continue; }
         if (cs.length > 1) throw new Alto(`el titular tiene ${cs.length} cuentas guardadas en ${b.t}; elija una a mano`);
         hallada = { b, c: cs[0] }; break;
@@ -232,7 +232,8 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         const est = await page.$eval("#registered-accounts", e => ({ dis: e.disabled, val: e.value }));
         if (!est.dis) { if (est.val !== hallada.c.v) await elegir(page, "#registered-accounts", hallada.c.v); }
         else if (est.val !== hallada.c.v) throw new Alto(`Reservas mostró la cuenta guardada en ${hallada.b.t}, pero no la dejó elegir (campo bloqueado)`);
-        paso(`cuenta guardada en ${hallada.b.t}`);
+        cuentaUsada = { distinta: !!hallada.distinta, fallback: hallada.b.t, ult0: (dig(hallada.c.t) || dig(hallada.c.v)).slice(-4) };
+        paso("cuenta guardada");
       } else if (distintas && distintas.cs.length > 1) {
         // Cuenta distinta y Reservas tiene VARIAS guardadas en ese banco: no se adivina cuál
         const reg = distintas.cs.map(c => "••" + (dig(c.t) || dig(c.v)).slice(-4)).join(", ");
@@ -287,6 +288,15 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
     page.off("request", verRed);
     await page.evaluate(t => { window.__redes = t; }, redes.slice(0, 6).join(" · ") || "ninguna").catch(() => {});
     const foto = await page.screenshot({ fullPage: true });
+    // Banco y cuenta que REALMENTE quedaron en el formulario (Reservas puede cambiar el banco solo al cargar la cuenta guardada)
+    if (cuentaUsada) {
+      const fin = await page.evaluate(() => { const sel = (id) => { const e = document.querySelector(id); const o = e && e.options[e.selectedIndex]; return o ? o.text.trim() : ""; }; return { banco: sel("#bank-list"), cuenta: sel("#registered-accounts") }; });
+      cuentaUsada.banco = fin.banco && !/seleccion/i.test(fin.banco) ? fin.banco : cuentaUsada.fallback;
+      cuentaUsada.ult = (dig(fin.cuenta) || cuentaUsada.ult0).slice(-4);
+      const numC = dig(P.numero), ultC = numC.slice(-4);
+      if (cuentaUsada.distinta || (ultC && cuentaUsada.ult !== ultC) || (P.banco && norm(cuentaUsada.banco).replace(/[^A-Z]/g, "").slice(0, 10) !== norm(P.banco).replace(/[^A-Z]/g, "").slice(0, 10)))
+        notaCuenta = `Se usó la cuenta que el titular tiene registrada en Seguros Reservas: ${cuentaUsada.banco}, terminada en ${cuentaUsada.ult}. La que dio el cliente (${P.banco || "banco no indicado"}${ultC ? ", terminada en " + ultC : ""}) es diferente.`;
+    }
     if (!real) return { prueba: true, foto, estado: (notaCuenta ? "⚠️ " + notaCuenta + "\n" : "") + (await diagnostico(page)).estado };
     paso("enviar"); // 7. Enviar y leer el número de solicitud
     const nAl = alertas.length;
@@ -300,7 +310,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
     }
     const foto2 = await page.screenshot({ fullPage: false });
     if (!numero) return { dudoso: true, foto: foto2, motivo: alertas.slice(nAl).join(" ") || "no apareció la confirmación con el número de solicitud" };
-    return { numero, foto: foto2, notaCuenta };
+    return { numero, foto: foto2, notaCuenta, cuentaUsada };
   } catch (e) { const dg = await diagnostico(page); e.foto = dg.foto; e.estado = dg.estado; throw e; }
   finally { await ctx.close().catch(() => {}); }
 }
@@ -368,7 +378,8 @@ async function main() {
           await ntfy(tema, `🧪 Prueba del robot: reclamo ${d.id}`, `${nomCli} · ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt} · ${archivos.length} documento(s)\n\nSe llenó todo en Just – Reembolso SIN enviar. Revise la foto que llega a continuación.\n\n${res.estado || ""}`, { tags: ["test_tube"] });
           await ntfyFoto(tema, `prueba-${d.id}.png`, res.foto); ok++;
         } else if (res.numero) {
-          const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.${res.notaCuenta ? " El pago se depositará en la cuenta registrada en Reservas que termina en " + res.notaCuenta.match(/••(\d{4})/)[1] + "." : ""}`;   // el cliente lo ve en el portal y en el mensaje de aviso: sin términos internos
+          const cuentaTxt = res.notaCuenta && res.cuentaUsada ? `su cuenta en ${res.cuentaUsada.banco} terminada en ${res.cuentaUsada.ult}, que es la que tiene registrada en Seguros Reservas` : "";
+          const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.${cuentaTxt ? " El pago se depositará en " + cuentaTxt + "." : ""}`;
           await ref.update({ estado: "Enviado a aseguradora", liquidacion: { numeroAseg: res.numero }, notaAdmin: nota, actualizado: ahora,
             historial: admin.firestore.FieldValue.arrayUnion({ estado: "Enviado a aseguradora", nota, fecha: ahora }), robot: { ...(r.robot || {}), estado: "enviado", numero: res.numero, fecha: ahora } });
           const nombrePila = String(nomCli).split(" ")[0];
@@ -376,9 +387,9 @@ async function main() {
           const tasaUSD = Number(config.cobros && config.cobros.tasa) || 60;
           const enPesos = Number(totales.DOP || 0) + Number(totales.USD || 0) * tasaUSD;
           const plazo = enPesos < 15000 ? "Reservas responde normalmente en 24 a 48 horas laborables" : "Por el monto, Reservas responde normalmente en 5 a 7 días laborables";
-          const cuentaCli = res.notaCuenta ? ` El pago se depositará en su cuenta registrada en Seguros Reservas que termina en ${res.notaCuenta.match(/••(\d{4})/)[1]}; si prefiere otra cuenta, avísenos.` : "";
+          const cuentaCli = cuentaTxt ? ` El pago se depositará en ${cuentaTxt}; si prefiere otra cuenta, avísenos.` : "";
           const msgCli = `Hola, ${nombrePila}. Su reclamo de reembolso fue sometido a Seguros Reservas con la solicitud No. ${res.numero} (${totTxt}). ${plazo}; le avisamos en cuanto lo aprueben.${cuentaCli} También puede ver el estado en su portal de GEHCH.`;
-          await ntfy(tema, `✅ Reembolso sometido a Reservas · No. ${res.numero}`, `${nomCli} · paciente ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt}${res.notaCuenta ? "\n\n🏦 " + res.notaCuenta : ""}\n\nMensaje para el cliente (WhatsApp):\n${msgCli}`, { tags: ["white_check_mark"] });
+          await ntfy(tema, `✅ Reembolso sometido a Reservas · No. ${res.numero}`, `${nomCli} · paciente ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt}${res.notaCuenta ? "\n\n🏦 " + res.notaCuenta : res.cuentaUsada ? `\n\n🏦 Depósito en: ${res.cuentaUsada.banco} ••${res.cuentaUsada.ult} (cuenta registrada en Reservas${r.pago && dig(r.pago.numero) ? ", la misma que dio el cliente" : ""})` : r.pago && r.pago.forma === "Cheque" ? "\n\n🏦 Pago por cheque" : r.pago && r.pago.numero ? `\n\n🏦 Depósito en: ${r.pago.banco} ••${dig(r.pago.numero).slice(-4)} (cuenta nueva, quedó registrada en Reservas)` : ""}\n\nMensaje para el cliente (WhatsApp):\n${msgCli}`, { tags: ["white_check_mark"] });
           ok++; console.log(`Reclamo ${d.id}: sometido.`);
         } else {
           await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo: res.motivo, fecha: ahora } });
