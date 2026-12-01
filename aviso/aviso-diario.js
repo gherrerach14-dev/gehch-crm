@@ -258,7 +258,7 @@ function gehchAgenda(D, hoyISO){
     const t = `${nomC(cliente(p.clienteId))} · ${p.ramo||""} · ${p.aseguradora||"—"} · ${p.numero}`;
     const k = (x) => `ren:${p.id}:${p.fin}:${x}`;
     if(etapa==="porGestionar" && d>=0) lotes[inf.lote] = (lotes[inf.lote]||0) + 1;
-    if(d<0){ if(d>=-60) L.ren.push({k:k("vencida"), cid:p.clienteId, t:`Venció hace ${-d}d sin renovar: ${t}`}); return; }
+    if(d<0){ if(r.esperaAseg && p.renovPaquete){ L.ren.push({k:k("llego:"+hoyISO), cid:p.clienteId, t:`📦 Llegó la póliza de renovación: confirmar la renovación (menú Renovaciones) · ${t}`}); return; } if(r.esperaAseg){ const de=dias(r.esperaAseg); const n=de===null?0:-de; if(n%7===0) L.ren.push({k:k("espera:"+hoyISO), cid:p.clienteId, t:`⏳ Renovación esperando a ${p.aseguradora||"la aseguradora"} hace ${n} día(s) (el cliente renueva): pedir la póliza · ${t}`}); return; } if(d>=-60) L.ren.push({k:k("vencida"), cid:p.clienteId, t:`Venció hace ${-d}d sin renovar: ${t}`}); return; }
     if(etapa==="decidido"){ if(d===0) L.ren.push({k:k("0"), cid:p.clienteId, t:`VENCE HOY (${r.decision}): ${t}`}); return; }
     if(d===0){ L.ren.push({k:k("0"), cid:p.clienteId, t:`VENCE HOY sin cerrar (${PASO[etapa]}): ${t}`}); return; }
     if(d<=7){ L.ren.push({k:k("urg:"+hoyISO), cid:p.clienteId, t:`🚨 Vence en ${d} día(s) sin cerrar (${PASO[etapa]}): ${t}`}); return; }
@@ -287,6 +287,12 @@ function gehchAgenda(D, hoyISO){
   if(resto) L.cuo.unshift({k:`cob:resto:${hoyISO}:${resto}`, t:`💬 ${resto} mensaje(s) de cobro por enviar hoy (recordatorios, vencidas, promesas) · menú Cobros → Cobros de hoy`});
   if(CH.conciliar.length) L.cuo.unshift({k:`cob:conc:${CH.conciliar.map(c=>c.aseg).join(",")}:${hoyISO.slice(0,7)}`, t:`⚖️ Pedir antigüedad de saldos a: ${CH.conciliar.map(c=>`${c.aseg} (${c.ultima?"último corte hace "+c.dias+" días":"nunca"})`).join(", ")}`});
   if(new Date(base).getUTCDay()===1) L.cuo.unshift({k:`cob:informe:${hoyISO}`, t: gehchCobrosInforme(D, hoyISO)});
+  // 💳 Pago automático: la tarjeta vence (se avisa desde un mes antes, el 1 y el 15 de cada mes, hasta que se actualice)
+  (D.polizas||[]).filter(p=>vigente(p) && p.cargoAutomatico && p.tarjeta && /^\d{4}-\d{2}$/.test(String(p.tarjeta.vence||""))).forEach(p=>{
+    const v=p.tarjeta.vence; const finMes=new Date(Date.UTC(+v.slice(0,4), +v.slice(5,7), 0)).toISOString().slice(0,10); const d=dias(finMes); if(d===null || d>31) return;
+    if(!(DD===1 || DD===15 || d===31 || d===0)) return;
+    L.cuo.push({k:`tarj:${p.id}:${v}:${hoyISO}`, cid:p.clienteId, t:`💳 ${d<0?"VENCIÓ":"Vence el "+f(finMes)} la tarjeta del pago automático (${[p.tarjeta.banco,p.tarjeta.ult4?"••"+p.tarjeta.ult4:""].filter(Boolean).join(" ")}): pedir la nueva · ${nomC(cliente(p.clienteId))} · ${p.aseguradora} ${p.numero}`});
+  });
   // 🧾 Pólizas declarativas: toca declarar cuando pasa el período sin factura nueva
   const masMeses = (iso,n) => { const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||"")); if(!m) return null; const t=new Date(Date.UTC(+m[1],+m[2]-1+n,1)); const dim=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate(); return t.getUTCFullYear()+"-"+String(t.getUTCMonth()+1).padStart(2,"0")+"-"+String(Math.min(+m[3],dim)).padStart(2,"0"); };
   (D.polizas||[]).filter(p=>vigente(p) && p.declarativa).forEach(p=>{
@@ -333,7 +339,7 @@ function gehchAgenda(D, hoyISO){
   let enTramite = 0; const port = L.port; const ahoraMs = Number(D.ahoraMs)||Date.now();
   (D.rc||[]).forEach(r=>{
     const ui = r.estado==="Documentos adicionales" ? (r.origenDocs==="aseguradora" ? "Solicitado por aseguradora" : "Incompleto") : r.estado;
-    const quien = `${r.clienteNombre||""}${r.paciente&&r.paciente.nombre?" / "+r.paciente.nombre:""}`;
+    const quien = `${r.clienteNombre||""}${r.paciente&&r.paciente.nombre?" / "+r.paciente.nombre:""}${r.liquidacion&&r.liquidacion.numeroAseg?" · solicitud "+String(r.liquidacion.numeroAseg).trim():""}`;
     const cerrado = r.estado==="Pagado" || r.estado==="Rechazado";
     if(!cerrado) enTramite++;
     if(r.estado==="Recibido" && !r.visto) port.push({k:`rc:${r.key||""}/${r.id}:nuevo`, t:`NUEVO ${r.id}: ${quien}`});
