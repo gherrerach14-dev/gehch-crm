@@ -327,7 +327,7 @@ async function main() {
   if (!process.env.FIREBASE_CRM || !process.env.FIREBASE_RECLAMOS) throw new Error("Faltan los secretos FIREBASE_CRM o FIREBASE_RECLAMOS");
   const crm = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_CRM)) }, "crm").firestore();
   const rc = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_RECLAMOS)) }, "rc").firestore();
-  const leer = async (k, def) => { const s = await crm.collection("gehch").doc(k).get(); return s.exists ? JSON.parse(s.data().data) : def; };
+  const leer = async (k, def) => { const s = await crm.collection("gehch").doc(k).get(); if(!s.exists) return def; const d = s.data(); let t = d.data; for(let i=1;i<(d.partes||1);i++){ const p = await crm.collection("gehch").doc(k+"__parte"+i).get(); t += p.data().data; } return JSON.parse(t); }; // los datos grandes se guardan en partes
   const config = await leer("gehch2:config", {}); const tema = process.env.NTFY_TEMA || config.ntfyTema;
   const clientes = await leer("gehch2:clientes", []);
 

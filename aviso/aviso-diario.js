@@ -393,7 +393,7 @@ async function main(){
   if(!process.env.FIREBASE_CRM) throw new Error("Falta el secreto FIREBASE_CRM");
   const crm = admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_CRM)) }, "crm");
   const db = crm.firestore();
-  const leer = async (k, def) => { const s = await db.collection("gehch").doc(k).get(); return s.exists ? JSON.parse(s.data().data) : def; };
+  const leer = async (k, def) => { const s = await db.collection("gehch").doc(k).get(); if(!s.exists) return def; const d = s.data(); let t = d.data; for(let i=1;i<(d.partes||1);i++){ const p = await db.collection("gehch").doc(k+"__parte"+i).get(); t += p.data().data; } return JSON.parse(t); }; // los datos grandes se guardan en partes
   const K = ["clientes","polizas","planes","recordatorios","gestionesRenov","gestionesCxC","contactos","reclamos","unidades"];
   const D = {};
   for(const k of K) D[k] = await leer("gehch2:"+k, []);
