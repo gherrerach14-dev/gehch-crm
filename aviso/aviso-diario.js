@@ -241,8 +241,10 @@ function gehchAgenda(D, hoyISO){
   const renovInfo = (p, hoyISO, nV) => {
     if(!p || !["Vigente","Por Renovar"].includes(p.estado) || !p.fin) return null;
     const [Y,M,DD] = hoyISO.split("-").map(Number); const adel = renovEsFlota(p,nV) ? 2 : 1;
-    const lim = new Date(Date.UTC(Y, M-1+adel+1, 0)).toISOString().slice(0,10);
-    const fin = String(p.fin).slice(0,10); if(fin > lim) return null;
+    const lim = new Date(Date.UTC(Y, M-1+adel+1, 1)).toISOString().slice(0,10);
+    const fin = String(p.fin).slice(0,10);
+    const r0 = p.renov || {}; const adelantada = Number(r0.primaNueva)>0 || !!p.renovPaquete || (r0.pedida && fin <= new Date(Date.UTC(Y, M-1, DD+90)).toISOString().slice(0,10));
+    if(fin > lim && !adelantada) return null;
     const d = Math.round((Date.UTC(+fin.slice(0,4), +fin.slice(5,7)-1, +fin.slice(8,10)) - Date.UTC(Y, M-1, DD))/86400000);
     const r = p.renov || {}; const prima = Number(p.prima)||0; const nueva = Number(r.primaNueva)||0;
     const varPct = (nueva>0 && prima>0) ? Math.round((nueva-prima)/prima*1000)/10 : null;
