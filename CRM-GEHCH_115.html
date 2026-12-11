@@ -2383,7 +2383,7 @@ function EstadoCuenta({ clientes, polizas, planes, movimientos=[], unidades=[], 
   const polDe = (id) => polizas.find(p=>p.id===id);
   const monDe = (c) => polDe(c.polizaId)?.moneda || "RD$";
   const polsCli = cli ? polizas.filter(p=>p.clienteId===cli.id&&(p.estado==="Vigente"||p.estado==="Por Renovar")).sort((a,b)=>String(a.ramo||"").localeCompare(String(b.ramo||""))||String(a.numero).localeCompare(String(b.numero))) : [];
-  const idsCli = new Set(cli ? polizas.filter(p=>p.clienteId===cli.id && p.estado!=="Cancelada").map(p=>p.id) : []);
+  const idsCli = new Set(cli ? polizas.filter(p=>p.clienteId===cli.id && !["Cancelada","No Renovada"].includes(p.estado)).map(p=>p.id) : []); // una póliza cancelada o no renovada no sale en el estado de cuenta
   const pend = planes.filter(c=>idsCli.has(c.polizaId)&&c.estado!=="Pagado").sort((a,b)=>String(a.fecha).localeCompare(String(b.fecha)));
   const venc = pend.filter(c=>diasHasta(c.fecha)<0);
   const pagadasTodas = planes.filter(c=>idsCli.has(c.polizaId)&&c.estado==="Pagado").sort((a,b)=>String(b.fechaPago||"").localeCompare(String(a.fechaPago||"")));
@@ -3047,9 +3047,9 @@ function Cobros({ planes, setPlanes, polizas, setPolizas=()=>{}, clientes, gesti
               <div style={{flex:1,minWidth:240,cursor:"pointer"}} onClick={()=>setAbierto(abierto===k?null:k)}>
                 <b>{nom(a.cliente)}</b> <span title={"Perfil de pago: "+P.l} style={{fontSize:11.5}}>{P.i} {P.l}</span>{a.cliente&&a.cliente.telPrincipal?<span style={{fontSize:11.5,color:"#64748b"}}> · {a.cliente.telPrincipal}</span>:""}
                 <div style={{fontSize:12,fontWeight:800,color:a.e==="llamar"?"#B91C1C":["promesaRota","inicial","riesgo","seg"].includes(a.e)?"#8A4B06":"#1D4E89"}}>{E.i} {E.l}{a.limite&&["llamar","riesgo","inicial","promesaRota"].includes(a.e)?` · la aseguradora puede cancelar desde el ${fmt(a.limite)}`:""}</div>
-                <div style={{fontSize:11.5,color:"#64748b"}}>{a.incluir.length} cuota(s) · {Object.entries(a.tot).map(([m,v])=>moneda(v,m)).join(" + ")}{a.maxVenc?` · vencida hasta ${a.maxVenc} días`:""}{a.sugerirCargo?" · 💡 ofrecer cargo automático":""}</div>
+                <div style={{fontSize:11.5,color:"#64748b"}}>Por cobrar ahora (vencido + próximo): {a.incluir.length} cuota(s) · {Object.entries(a.tot).map(([m,v])=>moneda(v,m)).join(" + ")}{a.maxVenc?` · vencida hasta ${a.maxVenc} días`:""}{a.sugerirCargo?" · 💡 ofrecer cargo automático":""}</div>
               </div>
-              <b style={{fontSize:14,minWidth:120,textAlign:"right",color:UI.navy}}>{Object.entries(a.tot).map(([m,v])=>moneda(v,m)).join(" + ")}</b>
+              <div style={{minWidth:140,textAlign:"right"}}><div style={{fontSize:10.5,color:UI.gris,fontWeight:700,textTransform:"uppercase"}}>Deuda total</div><b style={{fontSize:14,color:UI.navy}}>{(()=>{ const t={}; polizas.filter(p=>String(p.clienteId)===String(a.cid)&&["Vigente","Por Renovar"].includes(p.estado)).forEach(p=>{ const x=cxcPoliza(p,planes); if(x.enCuotas>0.009) t[x.moneda]=(t[x.moneda]||0)+x.enCuotas; }); return Object.entries(t).map(([m,v])=>moneda(v,m)).join(" + ")||"—"; })()}</b></div>
               {a.e==="llamar" ? <Btn sm danger onClick={()=>llamada(a)}>📞 Llamar y anotar</Btn> : <Btn sm onClick={()=>copiarAccion(a)}>💬 WhatsApp</Btn>}
               <MenuMas ancho={240}>
                 {a.e==="llamar" && <MI onClick={()=>copiarAccion(a,"riesgo")}>💬 Copiar mensaje de riesgo</MI>}
@@ -7466,8 +7466,8 @@ function Ficha360({ cliente:c, clientes, polizas, planes, unidades=[], contactos
         <Btn sm sec onClick={onEditar}><Icon n="edit" size={12}/> Editar datos</Btn>
         <Btn sm sec onClick={onEstadoCuenta}>📄 Estado de cuenta</Btn>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:8}}>
-        <K t="Prima anual" v={primaT}/><K t="Pólizas vigentes" v={colF.length?`${vivas.length} + ${colF.length} colectiva`:vivas.length}/><K t="Vencido" v={vencTot>0.009?sumMon(x=>x.venc):"Al día"} rojo={vencTot>0.009}/><K t="Próxima renovación" v={prox?fmt(prox.fin):colF.length?fmt(colF[0].p.fin):"—"}/>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
+        <K t="Prima anual" v={primaT}/><K t="Pólizas vigentes" v={colF.length?`${vivas.length} + ${colF.length} colectiva`:vivas.length}/><K t="Deuda total" v={sumMon(x=>x.enCuotas)==="—"?"Sin saldo":sumMon(x=>x.enCuotas)}/><K t="Vencido" v={vencTot>0.009?sumMon(x=>x.venc):"Al día"} rojo={vencTot>0.009}/><K t="Próxima renovación" v={prox?fmt(prox.fin):colF.length?fmt(colF[0].p.fin):"—"}/>
       </div>
       <SubTabs tab={tab} setTab={setTab} tabs={[["resumen","Resumen"],["polizas",`Pólizas ${pols.length}`],["cobros","Cobros"],["reclamos",`Reclamos ${recsCli.length+autoCli.length}`],["historial",`Historial ${hist.length}`],["documentos",`Documentos ${documentos.filter(d=>String(d.clienteId)===String(c.id)).length}`]]}/>
       {tab==="documentos" && <DocsPanel cliente={c} polizas={polizas} documentos={documentos} setDocumentos={setDocumentos} extraPolizas={colF.map(o=>o.p)}/>}
@@ -7970,7 +7970,7 @@ function App() {
     const reader=new FileReader();
     reader.onload=ev=>{ let d0; try{ d0=JSON.parse(ev.target.result); }catch(err){ alert("❌ Error al importar. Verifique el archivo."); return; }
       if(Array.isArray(d0.agregarCitas)){ e.target.value=""; meterCitas(d0.agregarCitas,"archivo"); return; }
-      const CLAVES=["conciliarEstadoCuenta","agregarClientes","agregarPolizas","renovarPolizas","gestionRenov","periodoAnterior","cuotasPolizas","reclamosAuto","saldosAseguradora","actualizarPolizas","corregirPolizas","corregirCuotas","facturasDeclaracion","coberturasPolizas","comisionesPagadas","aplicarPagos"];
+      const CLAVES=["quitarCuotasPendientes","conciliarEstadoCuenta","agregarClientes","agregarPolizas","renovarPolizas","gestionRenov","periodoAnterior","cuotasPolizas","reclamosAuto","saldosAseguradora","actualizarPolizas","corregirPolizas","corregirCuotas","facturasDeclaracion","coberturasPolizas","comisionesPagadas","aplicarPagos"];
       const partes=CLAVES.filter(k=>Array.isArray(d0[k]));
       if(partes.length>1 && d0["gehch2:clientes"]===undefined) cargaCombinada(d0,partes); else procesar(d0); };
     // Un archivo con varias cargas: se revisan todas, una sola confirmación, y se aplican juntas (si una falla no se aplica nada)
@@ -8163,6 +8163,25 @@ function App() {
         if(uniNew.length) setUnidades(prev=>[...prev,...uniNew]);
         if(cobNew.length) setCoberturas(prev=>[...prev,...cobNew]);
         alert(`✅ ${plan.length} póliza(s) renovada(s): ${cuoNew.length} cuota(s)${uniNew.length?`, ${uniNew.length} unidad(es)`:""}${cobNew.length?`, ${cobNew.length} cobertura(s) de vehículos`:""}.\n\nEspere 10 segundos antes de cerrar o recargar la página.`);
+        e.target.value=""; return;
+      }
+      if(Array.isArray(d.quitarCuotasPendientes)){
+        // v115: quita las cuotas pendientes de las pólizas indicadas (p. ej. No Renovada que no aparece en la aseguradora) y lo anota en la póliza
+        const normN=(n)=>String(n||"").replace(/[^0-9A-Za-z]/g,"").replace(/^0+/,"");
+        const errores=[]; const plan=[];
+        d.quitarCuotasPendientes.forEach(it=>{ const et=`• ${it.numero||"(sin número)"}`;
+          let cands=polizas.filter(p=>normN(p.numero)===normN(it.numero)); if(it.estado) cands=cands.filter(p=>p.estado===it.estado);
+          if(cands.length!==1){ errores.push(`${et}: ${cands.length?"hay "+cands.length+" pólizas con ese número (indique 'estado')":"no se encontró la póliza"}`); return; }
+          const p=cands[0]; const cs=planes.filter(c=>c.polizaId===p.id&&c.estado!=="Pagado"&&!c.facturaId);
+          if(!cs.length){ errores.push(`${et}: no tiene cuotas pendientes`); return; }
+          plan.push({it,p,cs,v:r2(cs.reduce((a,c)=>a+Number(c.monto||0)-(c.parcial?Number(c.montoPagado||0):0),0))}); });
+        if(errores.length){ alert("❌ No se aplicó nada. Revise:\n\n"+errores.join("\n")); e.target.value=""; return; }
+        const txt=plan.map(m=>`• ${String(m.p.numero).trim()} (${m.p.estado}) — ${nomCli(clientes.find(c=>c.id===m.p.clienteId))}: ${m.cs.length} cuota(s) pendiente(s), ${moneda(m.v,m.p.moneda)}\n   Motivo: ${m.it.motivo||"no se le debe a la aseguradora"}`).join("\n");
+        if(!window.confirm(`QUITAR CUOTAS PENDIENTES\n\n${txt}\n\nLas cuotas ya pagadas no se tocan. ¿Aplicar?`)){ e.target.value=""; return; }
+        const ids=new Set(plan.flatMap(m=>m.cs.map(c=>c.id)));
+        setPlanes(prev=>prev.flatMap(c=>{ if(!ids.has(c.id)) return [c]; if(c.parcial&&Number(c.montoPagado||0)>0.009) return [{...c,monto:r2(c.montoPagado),estado:"Pagado",parcial:false,notaPago:[c.notaPago,"Cuota cerrada en lo abonado"].filter(Boolean).join(" · ")}]; return []; }));
+        setPolizas(prev=>prev.map(p=>{ const m=plan.find(x=>x.p.id===p.id); if(!m) return p; return {...p, notas:[p.notas, `${fmt(hoy())}: se quitaron ${m.cs.length} cuota(s) pendiente(s) por ${moneda(m.v,p.moneda)}. Motivo: ${m.it.motivo||"no se le debe a la aseguradora"}.`].filter(Boolean).join("\n")}; }));
+        alert(`✅ Cuotas quitadas en ${plan.length} póliza(s).\n\nEspere 10 segundos antes de cerrar o recargar la página.`);
         e.target.value=""; return;
       }
       if(Array.isArray(d.conciliarEstadoCuenta)){
