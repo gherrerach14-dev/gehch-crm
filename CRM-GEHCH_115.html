@@ -1439,13 +1439,13 @@ function Polizas({ polizas,setPolizas,documentos=[],setDocumentos=()=>{},cliente
   </>;
   const chipRenov = (p) => { const i=renovInfo(p,hoy(),renovVehiculos(unidades,p.id)); if(!i) return null; const e=i.d<0?(i.r.esperaAseg?{l:"⏳ Esperando a la aseguradora",c:"#a16207",bg:"#fef9c3"}:{l:"Vencida sin cerrar",c:"#b91c1c",bg:"#fee2e2"}):RENOV_ETAPAS[i.etapa]; return <span title="Etapa de la renovación" style={{fontSize:10.5,fontWeight:700,color:e.c,background:e.bg,borderRadius:99,padding:"2px 8px",whiteSpace:"nowrap"}}>{e.l}</span>; };
   const FilaPol = ({ p, sinCliente }) => { const cli=clientes.find(c=>c.id===p.clienteId); const d=diasHasta(p.fin); const x=cxcMemo[p.id]; return (
-    <div style={{display:"grid",gridTemplateColumns:"minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.1fr) 150px 130px 130px 104px",gap:12,padding:"10px 16px",borderTop:"1px solid #EEF1F5",alignItems:"center"}}>
+    <div style={{display:"grid",gridTemplateColumns:"minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.1fr) 150px 130px 150px 104px",gap:12,padding:"10px 16px",borderTop:"1px solid #EEF1F5",alignItems:"center"}}>
       <div style={{minWidth:0,cursor:"pointer"}} onClick={()=>setDetPol(p)}><div style={{fontWeight:700,fontSize:13,color:UI.navy,display:"flex",gap:6,alignItems:"center",flexWrap:"wrap"}}><span style={{fontFamily:"ui-monospace,monospace",fontSize:12.5}}>{p.numero}</span>{p.cargoAutomatico&&<span title="Pago automático con tarjeta">💳</span>}{chipRenov(p)}</div>{!sinCliente&&<div style={{fontSize:12,color:UI.gris,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomCli(cli)}</div>}</div>
       <span style={{fontSize:12.5}}>{p.ramo}</span>
       <span style={{fontSize:12.5,color:"#33445A"}}>{p.aseguradora}</span>
       <span style={{fontSize:12,color:d<0&&["Vigente","Por Renovar"].includes(p.estado)?UI.rojo:d<=30&&d>=0?"#8A4B06":"#33445A",whiteSpace:"nowrap"}}>{fmt(p.inicio)} → {fmt(p.fin)}{!["Vigente","Por Renovar"].includes(p.estado)?<div><Badge t={p.estado}/></div>:null}</span>
       <span style={{fontSize:12.5,fontWeight:700,textAlign:"right"}}>{moneda(p.prima,p.moneda)}</span>
-      <span style={{fontSize:12.5,fontWeight:700,textAlign:"right",color:x&&x.venc>0.009?UI.rojo:x&&x.pendiente>0.009?"#33445A":UI.verde}}>{!x||!x.n?<span style={{color:"#94a3b8",fontWeight:500}}>—</span>:x.venc>0.009?moneda(x.venc,x.moneda):x.pendiente>0.009?<span title="Pendiente, aún no vencido" style={{fontWeight:500}}>Debe {moneda(x.pendiente,x.moneda)}</span>:"Al día"}</span>
+      <span style={{textAlign:"right",lineHeight:1.3}}>{!x||!x.n||["No Renovada","Cancelada"].includes(p.estado)?<span style={{color:"#94a3b8",fontSize:12.5}}>—</span>:x.enCuotas>0.009?<><b title="Deuda total de la póliza (todas las cuotas pendientes)" style={{fontSize:12.5,color:UI.navy}}>{moneda(x.enCuotas,x.moneda)}</b><div style={{fontSize:11,fontWeight:700,color:x.venc>0.009?UI.rojo:UI.gris}}>{x.venc>0.009?"vencido "+moneda(x.venc,x.moneda):"nada vencido"}</div></>:<b style={{fontSize:12.5,color:UI.verde}}>Al día</b>}</span>
       <div style={{display:"flex",gap:6,justifyContent:"flex-end"}}><Btn sm onClick={()=>setDetPol(p)}>Detalle</Btn><MenuMas ancho={260}>{accionesPol(p)}</MenuMas></div>
     </div>); };
 
@@ -1568,18 +1568,18 @@ function Polizas({ polizas,setPolizas,documentos=[],setDocumentos=()=>{},cliente
         <span style={{marginLeft:"auto",fontSize:12,color:UI.gris}}>{filtradas.length} póliza(s)</span>
       </div>
       <div style={{background:"#fff",borderRadius:14,border:"1px solid #E6EAF0",overflow:"hidden"}}>
-        <div style={{display:"grid",gridTemplateColumns:"minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.1fr) 150px 130px 130px 104px",gap:12,padding:"10px 16px",background:"#F8FAFC",fontSize:11,fontWeight:700,color:UI.gris,textTransform:"uppercase",letterSpacing:".04em"}}><span>Póliza</span><span>Ramo</span><span>Aseguradora</span><span>Vigencia</span><span style={{textAlign:"right"}}>Prima</span><span style={{textAlign:"right"}}>Vencido</span><span/></div>
+        <div style={{display:"grid",gridTemplateColumns:"minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.1fr) 150px 130px 150px 104px",gap:12,padding:"10px 16px",background:"#F8FAFC",fontSize:11,fontWeight:700,color:UI.gris,textTransform:"uppercase",letterSpacing:".04em"}}><span>Póliza</span><span>Ramo</span><span>Aseguradora</span><span>Vigencia</span><span style={{textAlign:"right"}}>Prima</span><span style={{textAlign:"right"}}>Deuda · vencido</span><span/></div>
         {vista==="lista" ? <>
           {filtradas.slice(0,mostrar).map(p=><React.Fragment key={p.id}>{FilaPol({p})}</React.Fragment>)}
           <Paginador total={filtradas.length} mostrados={Math.min(mostrar,filtradas.length)} onMas={()=>setMostrar(m=>m+25)}/>
         </> : (()=>{ const g={}; filtradas.forEach(p=>{ (g[p.clienteId]=g[p.clienteId]||[]).push(p); }); const L=Object.entries(g).map(([id,ps])=>({id,ps,c:clientes.find(c=>String(c.id)===id)})).sort((a,b)=>nomCli(a.c).localeCompare(nomCli(b.c))); return <>
-          {L.slice(0,mostrar).map(({id,ps,c})=>{ const ab=!!abiertosCli[id]; const venc=ps.reduce((a,p)=>a+aRD((cxcMemo[p.id]||{}).venc||0,p.moneda),0); const pr=ps.reduce((a,p)=>a+aRD(p.prima,p.moneda),0); return <div key={id}>
+          {L.slice(0,mostrar).map(({id,ps,c})=>{ const ab=!!abiertosCli[id]; const vivasG=ps.filter(p=>!["No Renovada","Cancelada"].includes(p.estado)); const venc=vivasG.reduce((a,p)=>a+aRD((cxcMemo[p.id]||{}).venc||0,p.moneda),0); const deuda=vivasG.reduce((a,p)=>a+aRD((cxcMemo[p.id]||{}).enCuotas||0,p.moneda),0); const pr=ps.reduce((a,p)=>a+aRD(p.prima,p.moneda),0); return <div key={id}>
             <button onClick={()=>setAbiertosCli(o=>({...o,[id]:!o[id]}))} style={{width:"100%",display:"flex",alignItems:"center",gap:10,padding:"11px 16px",border:"none",borderTop:"1px solid #EEF1F5",background:ab?"#F8FAFC":"#fff",cursor:"pointer",textAlign:"left"}}>
               <span style={{width:14,color:UI.gris}}>{ab?"▾":"▸"}</span>
               {c&&<span aria-hidden="true" style={{width:28,height:28,borderRadius:7,background:colorAvatar(c.id),color:"#fff",fontWeight:800,fontSize:11,display:"flex",alignItems:"center",justifyContent:"center"}}>{iniciales(c)}</span>}
               <b style={{fontSize:13.5,color:UI.navy,flex:1}}>{nomCli(c)}</b>
               <span style={{fontSize:12,color:UI.gris}}>{ps.length} póliza(s) · {fmtMM(pr)}</span>
-              <span style={{fontSize:12.5,fontWeight:700,minWidth:110,textAlign:"right",color:venc>0.009?UI.rojo:UI.verde}}>{venc>0.009?"Vencido "+fmtMM(venc).replace("RD$ ",""):"Al día"}</span>
+              <span style={{minWidth:170,textAlign:"right",lineHeight:1.3}}>{deuda>0.009?<><b style={{fontSize:12.5,color:UI.navy}}>Debe {moneda(deuda,"RD$")}</b><div style={{fontSize:11,fontWeight:700,color:venc>0.009?UI.rojo:UI.gris}}>{venc>0.009?"vencido "+moneda(venc,"RD$"):"nada vencido"}</div></>:<b style={{fontSize:12.5,color:UI.verde}}>Al día</b>}</span>
             </button>
             {ab && ps.map(p=><React.Fragment key={p.id}>{FilaPol({p,sinCliente:true})}</React.Fragment>)}
           </div>; })}
@@ -1596,8 +1596,8 @@ function Polizas({ polizas,setPolizas,documentos=[],setDocumentos=()=>{},cliente
             {x.n>0 && <div style={{background:x.venc>0.009?"#FDF2F2":"#F8FAFC",border:`1px solid ${x.venc>0.009?"#F3C7C7":"#E6EAF0"}`,borderRadius:12,padding:"12px 14px",display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
               <div><div style={{fontSize:11,color:UI.gris}}>Monto total</div><b style={{fontSize:15}}>{moneda(x.total,x.moneda)}</b></div>
               <div><div style={{fontSize:11,color:UI.gris}}>Pagado</div><b style={{fontSize:15,color:UI.verde}}>{moneda(x.pagado,x.moneda)}</b></div>
-              <div><div style={{fontSize:11,color:x.venc>0.009?UI.rojo:UI.gris}}>Saldo pendiente</div><b style={{fontSize:15,color:x.venc>0.009?UI.rojo:UI.navy}}>{moneda(x.pendiente,x.moneda)}</b>{x.venc>0.009&&<div style={{fontSize:11,color:UI.rojo,fontWeight:700}}>vencido {moneda(x.venc,x.moneda)}</div>}</div>
-              <div style={{gridColumn:"1/-1",fontSize:11.5,color:UI.gris}}>{x.pagadas} de {x.n} cuotas pagadas{x.parciales?` · ${x.parciales} con abono`:""}{Math.abs(x.dif)>0.5?` · ⚠️ las cuotas suman ${moneda(x.enCuotas,x.moneda)} y la prima es ${moneda(p.prima,p.moneda)}`:""}</div>
+              <div><div style={{fontSize:11,color:x.venc>0.009?UI.rojo:UI.gris}}>Deuda total</div><b style={{fontSize:15,color:x.venc>0.009?UI.rojo:UI.navy}}>{moneda(x.enCuotas,x.moneda)}</b>{x.venc>0.009&&<div style={{fontSize:11,color:UI.rojo,fontWeight:700}}>vencido {moneda(x.venc,x.moneda)}</div>}</div>
+              <div style={{gridColumn:"1/-1",fontSize:11.5,color:UI.gris}}>{x.pagadas} de {x.n} cuotas pagadas{x.parciales&&x.parciales.length?` · ${x.parciales.length} con abono`:""}{Math.abs(x.dif)>0.5?` · ⚠️ las cuotas suman ${moneda(x.enCuotas,x.moneda)} y la prima es ${moneda(p.prima,p.moneda)}`:""}</div>
             </div>}
             <div style={{display:"flex",gap:6,flexWrap:"wrap"}}><Btn sm onClick={()=>setPlanModal(p)}>💵 Cuotas y pagos</Btn><Btn sm sec onClick={()=>setPolEstado(p)}>📄 Estado de cuenta</Btn><Btn sm sec onClick={()=>setCobModal(p)}>🛡️ Coberturas</Btn><Btn sm sec onClick={()=>setUniModal(p)}>📋 {esVehiculo(p.ramo)?"Vehículos":"Asegurados"}</Btn><MenuMas ancho={260}>{accionesPol(p)}</MenuMas></div>
             <div>
