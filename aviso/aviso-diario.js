@@ -460,13 +460,14 @@ async function main(){
   // Recordatorios de hoy con hora: aviso a esa hora exacta (los creados en el celular ya lo traen programado)
   let programados = 0;
   for(const x of (D.recordatorios||[])){
-    if(x.completado || x.fecha!==hoy || !x.hora || x.avisoProgramado) continue;
-    const ts = Math.floor(Date.parse(`${x.fecha}T${x.hora}:00-04:00`)/1000);
-    if(!(ts > Date.now()/1000 + 60)) continue;
+    if(x.completado || x.fecha!==hoy || !x.hora || x.avisoProgramado || x.avisoMin==="no") continue;
+    const ini = Math.floor(Date.parse(`${x.fecha}T${x.hora}:00-04:00`)/1000), ahora = Math.floor(Date.now()/1000);
+    if(!(ini > ahora + 60)) continue;
+    const antes = Number(x.avisoMin)||0, ts = ini - antes*60;
     const c = (D.clientes||[]).find(k=>String(k.id)===String(x.clienteId));
     const rr = await fetch("https://ntfy.sh/", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
-      topic: tema, title: `⏰ ${x.hora} · ${x.tipo||"Recordatorio"}`, message: `${x.titulo||""}${c?"\n"+`${c.nombre||""} ${c.apellido||""}`.trim()+(c.telPrincipal?" · "+c.telPrincipal:""):""}`,
-      tags:["alarm_clock"], delay: String(ts), click: "https://gherrerach14-dev.github.io/gehch-crm/ultimo.html" }) });
+      topic: tema, title: `⏰ ${x.hora} · ${x.tipo||"Recordatorio"}${antes?` (en ${antes} min)`:""}`, message: `${x.titulo||""}${c?"\n"+`${c.nombre||""} ${c.apellido||""}`.trim()+(c.telPrincipal?" · "+c.telPrincipal:""):""}${x.con?"\nCon: "+x.con:""}${x.lugar?"\n📍 "+x.lugar:""}`,
+      tags:["alarm_clock"], priority: 5, icon: "https://gherrerach14-dev.github.io/gehch-crm/logo-correo.png", attach: "https://gherrerach14-dev.github.io/gehch-crm/logo-correo.png", filename: "GEHCH.png", ...(ts > ahora + 60 ? { delay: String(ts) } : {}), click: "https://gherrerach14-dev.github.io/gehch-crm/ultimo.html" }) });
     if(rr.ok) programados++;
   }
   console.log(`Aviso enviado: ${ag.total} punto(s)${reporteOk?" + reporte de cobros":""}${correoOk?" + correos":""} en ${ag.secciones.length} sección(es). Reembolsos leídos: ${D.rc.length}. Avisos con hora programados: ${programados}.`);
