@@ -14,7 +14,7 @@
 const admin = require("firebase-admin");
 const { chromium } = require("playwright");
 
-const VERSION = 14;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
+const VERSION = 15;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
 const MODO = String(process.env.MODO || "").trim().toLowerCase();
 const URL_JUST = process.env.JUST_URL || "https://app.segurosreservas.com/RefundJust/home/index?idnumber=";
 const MAX_ARCHIVO = 5 * 1024 * 1024, MAX_TOTAL = 25 * 1024 * 1024;
@@ -29,6 +29,17 @@ const mon = (n, m) => (m === "USD" ? "US$ " : "RD$ ") + Number(n || 0).toLocaleS
 const fF = (s) => String(s || "").slice(0, 10).split("-").reverse().join("/");
 
 class Alto extends Error {}   // motivo claro para no enviar
+let PASO = "";   // último paso del formulario (para decir dónde falló)
+// Clic en casillas y botones de Reservas: si Reservas los tiene ocultos (casilla con diseño propio), se pulsa por código o por su etiqueta
+async function clic(page, sel) {
+  try { await page.click(sel, { force: true, timeout: 5000 }); return; } catch (e) {
+    const ok = await page.$eval(sel, (el) => { el.click(); return true; }).catch(() => false);
+    if (ok) return;
+    const lab = sel.startsWith("#") ? await page.$(`label[for="${sel.slice(1)}"]`) : null;
+    if (lab) { await lab.click({ force: true }); return; }
+    throw e;
+  }
+}
 
 // Avisos al celular: se confirma que ntfy los recibió y se reintenta hasta 4 veces (un aviso perdido = un cliente esperando)
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -135,7 +146,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
   const ctx = await browser.newContext({ bypassCSP: true, viewport: { width: 420, height: 900 }, locale: "es-DO", timezoneId: "America/Santo_Domingo" });
   const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "", cuentaUsada = null;
   if (process.env.DEBUG) { page.on("pageerror", e => console.log("  PAGEERROR", e.message)); page.on("console", m => console.log("  CONSOLE", m.text())); }
-  const t0 = Date.now(); const paso = (t) => { if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
+  const t0 = Date.now(); const paso = (t) => { PASO = t; if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
   page.on("dialog", async d => { alertas.push(d.message()); await d.accept().catch(() => {}); });
   try {
     await page.goto(URL_JUST + cedula, { waitUntil: "networkidle", timeout: 60000 });
@@ -169,8 +180,8 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         const val = tr.find(o => o.t === t).v;
         if ((await page.$eval("#medical-treatment-list", e => e.value)) !== val) await elegir(page, "#medical-treatment-list", val);
         if ((await page.$eval("#date-service", e => e.value)) !== p.fecha) { await page.fill("#date-service", p.fecha); await page.dispatchEvent("#date-service", "change"); await page.waitForTimeout(500); }
-        if (await page.isChecked(otro)) { await page.click(otro, { force: true }); await page.waitForTimeout(300); }
-        if (!(await page.isChecked(chk))) { await page.click(chk, { force: true }); await page.waitForTimeout(500); }
+        if (await page.isChecked(otro)) { await clic(page, otro); await page.waitForTimeout(300); }
+        if (!(await page.isChecked(chk))) { await clic(page, chk); await page.waitForTimeout(500); }
         await page.waitForFunction(() => !document.querySelector("#cost").disabled, null, { timeout: 10000 }).catch(() => {});
         if (Number(String(await page.$eval("#cost", e => e.value)).replace(/[^\d.]/g, "")) !== Number(monto.toFixed(2))) {
           await page.click("#cost", { clickCount: 3 }).catch(() => {}); await page.fill("#cost", "");
@@ -188,7 +199,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         const ok = await page.evaluate(([v, f]) => document.querySelector("#medical-treatment-list").value === v && document.querySelector("#date-service").value === f && !!document.querySelector("#cost").value, [val, p.fecha]);
         if (!ok) continue;
         if (intento === 1) await page.$eval(".btn-add", b => b.click());
-        else { await page.locator(".btn-add").scrollIntoViewIfNeeded().catch(() => {}); await page.click(".btn-add", { force: true }); }
+        else { await page.locator(".btn-add").scrollIntoViewIfNeeded().catch(() => {}); await clic(page, ".btn-add"); }
         await page.waitForFunction(n => document.querySelectorAll("#card-container > *").length > n, antes, { timeout: 8000 }).catch(() => {});
         agregado = (await page.$$eval("#card-container > *", e => e.length)) > antes;
         paso(`servicio ${i + 1}, intento ${intento}: ${agregado ? "añadido" : "no"}`);
@@ -217,7 +228,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
       // registrada en Seguros Reservas, se usa esa. NUNCA se registra una cuenta nueva si ya hay una registrada.
       const orden = [...bancos].sort((a, b) => ((b.t === bancoP) * 2 + /reservas/i.test(b.t)) - ((a.t === bancoP) * 2 + /reservas/i.test(a.t)));
       let hallada = null, distintas = null;
-      if (await page.isChecked("#other-account")) await page.click("#other-account", { force: true });
+      if (await page.isChecked("#other-account")) await clic(page, "#other-account");
       const guardadas = [];   // todas las cuentas registradas que muestre Reservas (sin repetir)
       for (const b of orden) {
         await elegir(page, "#bank-list", b.v);
@@ -250,7 +261,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         if (P.cuentaRegistrada && !numP) throw new Alto("el cliente marcó «cuenta registrada», pero Reservas no muestra ninguna cuenta guardada para el titular");
         if (numP.length < 6) throw new Alto("falta el número de cuenta del cliente");
         if (!bancoP) throw new Alto(`el banco «${P.banco || "(vacío)"}» no está en la lista de Reservas`);
-        if (!(await page.isChecked("#other-account"))) { await page.click("#other-account", { force: true }); await page.waitForTimeout(700); }
+        if (!(await page.isChecked("#other-account"))) { await clic(page, "#other-account"); await page.waitForTimeout(700); }
         await elegir(page, "#bank-list", bancos.find(o => o.t === bancoP).v);
         await page.fill("#account-number", numP);
         const tipos = await esperarOpciones(page, "#account-type-list", 8000);
@@ -410,7 +421,7 @@ async function main() {
           await ntfyFoto(tema, `dudoso-${d.id}.png`, res.foto); mal++;
         }
       } catch (e) {
-        const motivo = e instanceof Alto ? e.message : "error técnico del robot: " + String(e.message || e).split("\n")[0].slice(0, 200);
+        const motivo = e instanceof Alto ? e.message : `error técnico del robot${PASO ? " (paso: " + PASO + ")" : ""}: ` + String(e.message || e).split("\n")[0].slice(0, 200);
         if (e.pulsado) {   // ya se había pulsado «Enviar»: no se sabe si entró → dudoso, sin reintento
           await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo, fecha: ahora } }).catch(() => {});
           await ntfy(tema, `⚠️ Reembolso de ${nomCli}: revisar en Reservas`, `El robot pulsó «Enviar» y luego falló (${motivo}).\n\nNO se reintenta para no duplicarlo. Revise en Reservas si entró; si entró, ponga el número en el CRM; si no, sométalo a mano.`, { tags: ["warning"], priority: 4 });
