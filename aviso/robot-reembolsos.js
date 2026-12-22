@@ -14,7 +14,7 @@
 const admin = require("firebase-admin");
 const { chromium } = require("playwright");
 
-const VERSION = 16;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
+const VERSION = 17;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
 const MODO = String(process.env.MODO || "").trim().toLowerCase();
 const URL_JUST = process.env.JUST_URL || "https://app.segurosreservas.com/RefundJust/home/index?idnumber=";
 const MAX_ARCHIVO = 5 * 1024 * 1024, MAX_TOTAL = 25 * 1024 * 1024;
@@ -30,6 +30,10 @@ const fF = (s) => String(s || "").slice(0, 10).split("-").reverse().join("/");
 
 class Alto extends Error {}   // motivo claro para no enviar
 let PASO = "";   // último paso del formulario (para decir dónde falló)
+// v16: BITÁCORA del proceso de cada reclamo: cada paso y cada comprobación, con la hora. Se guarda en el reclamo (Firestore, privado)
+// y va en el aviso al celular cuando algo falla. NO se escribe en el registro de GitHub porque el repositorio es público.
+const BIT = [];
+const anota = (t) => { const d = new Date(Date.now() - 4 * 3600e3); BIT.push(d.toISOString().slice(11, 19) + " " + t); if (BIT.length > 120) BIT.shift(); };
 // Clic en casillas y botones de Reservas: si Reservas los tiene ocultos (casilla con diseño propio), se pulsa por código o por su etiqueta
 async function clic(page, sel) {
   try { await page.click(sel, { force: true, timeout: 5000 }); return; } catch (e) {
@@ -91,6 +95,15 @@ async function elegir(page, sel, valor) {
   try { await page.selectOption(sel, valor, { timeout: 8000 }); }
   catch (e) { const bloq = await page.$eval(sel, el => el.disabled).catch(() => null); throw new Error(`no pude elegir en «${NOMBRES[sel] || sel}»${bloq ? " (el campo está bloqueado)" : ""}`); }
   await page.dispatchEvent(sel, "change"); await page.waitForTimeout(700);
+  // v16: comprobar que el valor SE QUEDÓ guardado (Reservas a veces lo borra al recargar otra lista); un reintento
+  for (let i = 0; i < 2; i++) {
+    const v = await page.$eval(sel, el => el.value).catch(() => null);
+    if (String(v) === String(valor)) { anota(`✓ ${NOMBRES[sel] || sel}: guardado${i ? " (al reintento)" : ""}`); return; }
+    await page.selectOption(sel, valor, { timeout: 8000 }).catch(() => {}); await page.dispatchEvent(sel, "change").catch(() => {}); await page.waitForTimeout(900);
+  }
+  const fin = await page.$eval(sel, el => (el.options[el.selectedIndex] || {}).text || "vacío").catch(() => "vacío");
+  anota(`✗ ${NOMBRES[sel] || sel}: NO se quedó guardado (quedó «${fin}»)`);
+  throw new Alto(`el campo «${NOMBRES[sel] || sel}» no se quedó guardado en Reservas (quedó «${fin}»). No se envió nada`);
 }
 
 // Documentos del reclamo (el portal los guarda en trozos de texto base64)
@@ -146,7 +159,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
   const ctx = await browser.newContext({ bypassCSP: true, viewport: { width: 420, height: 900 }, locale: "es-DO", timezoneId: "America/Santo_Domingo" });
   const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "", cuentaUsada = null, cuentaNueva = null;
   if (process.env.DEBUG) { page.on("pageerror", e => console.log("  PAGEERROR", e.message)); page.on("console", m => console.log("  CONSOLE", m.text())); }
-  const t0 = Date.now(); const paso = (t) => { PASO = t; if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
+  BIT.length = 0; const t0 = Date.now(); const paso = (t) => { PASO = t; anota("▶ " + t); if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
   page.on("dialog", async d => { alertas.push(d.message()); await d.accept().catch(() => {}); });
   try {
     await page.goto(URL_JUST + cedula, { waitUntil: "networkidle", timeout: 60000 });
@@ -292,6 +305,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         if (!quedo.banco || /seleccion/i.test(quedo.banco)) faltan.push("no quedó banco elegido");
         if (!quedo.tipo || /seleccion/i.test(quedo.tipo)) faltan.push("no quedó tipo de cuenta");
         if (!quedo.moneda || /seleccion/i.test(quedo.moneda)) faltan.push("no quedó moneda de la cuenta");
+        anota(`cuenta nueva leída del formulario: casilla ${quedo.otra ? "✓" : "✗"} · banco ${quedo.banco ? "✓" : "✗"} · número ${dig(quedo.numero) === numP ? "✓ ••" + ult4 : "✗"} · tipo ${quedo.tipo ? "✓" : "✗"} · moneda ${quedo.moneda ? "✓" : "✗"}`);
         if (faltan.length) throw new Alto("CUENTA NUEVA INCOMPLETA en el formulario de Reservas: " + faltan.join("; ") + ". No se envió nada");
         cuentaNueva = { banco: quedo.banco, ult: dig(quedo.numero).slice(-4), tipo: quedo.tipo, moneda: quedo.moneda };
         paso("cuenta nueva (verificada)");
@@ -333,6 +347,30 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
       if (cuentaUsada.distinta || (ultC && cuentaUsada.ult !== ultC) || (P.banco && norm(cuentaUsada.banco).replace(/[^A-Z]/g, "").slice(0, 10) !== norm(P.banco).replace(/[^A-Z]/g, "").slice(0, 10)))
         notaCuenta = `Se usó la cuenta que el titular tiene registrada en Seguros Reservas: ${cuentaUsada.banco}, terminada en ${cuentaUsada.ult}. La que dio el cliente (${P.banco || "banco no indicado"}${ultC ? ", terminada en " + ultC : ""}) es diferente.`;
     }
+    // v16: REVISIÓN FINAL, campo por campo, de lo que quedó en el formulario de Reservas. Si algo falta o no coincide, no se envía.
+    paso("revisión final");
+    const F = await page.evaluate(() => { const sel = (id) => { const e = document.querySelector(id); const o = e && e.options && e.options[e.selectedIndex]; return { v: e ? e.value : "", t: o ? o.text.trim() : "" }; };
+      return { poliza: sel("#policy-affected"), origen: sel("#original-location-list"), paciente: sel("#customer-affected"), pago: sel("#pay-method-list"), banco: sel("#bank-list"), registrada: sel("#registered-accounts"),
+        otra: !!(document.querySelector("#other-account") || {}).checked, numero: (document.querySelector("#account-number") || {}).value || "", tipo: sel("#account-type-list"), moneda: sel("#currency-type-list"),
+        servicios: [...document.querySelectorAll("#card-container > *")].map(e => e.innerText.replace(/\s+/g, " ").trim()) }; });
+    const malF = [];
+    const vacio = (x) => !x || !x.v || /seleccion/i.test(x.t);
+    if (dig(F.poliza.v) !== dig(pol.v) && dig(F.poliza.t) !== dig(rec.poliza && rec.poliza.numero)) malF.push(`póliza (quedó «${F.poliza.t || "vacía"}»)`);
+    if (norm(F.origen.t || F.origen.v) !== norm(origen)) malF.push(`origen (quedó «${F.origen.t || "vacío"}», debía ser ${origen})`);
+    if (norm(F.paciente.t) !== norm(pac)) malF.push(`paciente (quedó «${F.paciente.t || "vacío"}», debía ser ${pac})`);
+    if (F.servicios.length !== procs.length) malF.push(`servicios (Reservas tiene ${F.servicios.length} y el reclamo trae ${procs.length})`);
+    procs.forEach((x, k) => { const txt = F.servicios[k] || ""; const m = Number(x.monto).toFixed(2); const enTexto = dig(txt).includes(dig(m)) || dig(txt).includes(String(Math.trunc(Number(x.monto))));
+      if (txt && !enTexto) malF.push(`monto del servicio ${k + 1} (se esperaba ${m}; Reservas muestra «${txt.slice(0, 80)}»)`); });
+    if (vacio(F.pago)) malF.push("forma de pago vacía");
+    else if (P.forma !== "Cheque") {
+      if (vacio(F.banco)) malF.push("banco vacío");
+      if (cuentaNueva) { if (!F.otra) malF.push("la casilla «Ingresar otra cuenta» se desmarcó"); if (dig(F.numero) !== dig(P.numero)) malF.push(`número de cuenta (quedó «${F.numero || "vacío"}»)`); if (vacio(F.tipo)) malF.push("tipo de cuenta vacío"); if (vacio(F.moneda)) malF.push("moneda de la cuenta vacía"); }
+      else if (cuentaUsada) { if (vacio(F.registrada) && !dig(F.numero)) malF.push("no quedó elegida la cuenta registrada"); }
+      else malF.push("no hay cuenta de depósito comprobada");
+    }
+    anota(`revisión final: póliza ${dig(F.poliza.v) === dig(pol.v) ? "✓" : "✗"} · origen ${norm(F.origen.t || F.origen.v) === norm(origen) ? "✓" : "✗"} · paciente ${norm(F.paciente.t) === norm(pac) ? "✓" : "✗"} · servicios ${F.servicios.length}/${procs.length} · pago ${vacio(F.pago) ? "✗" : "✓"} · banco ${vacio(F.banco) ? "✗" : "✓"} · cuenta ${cuentaNueva ? (dig(F.numero) === dig(P.numero) ? "✓ nueva" : "✗ nueva") : cuentaUsada ? "✓ registrada" : (P.forma === "Cheque" ? "cheque" : "✗")}`);
+    if (malF.length) throw new Alto("REVISIÓN FINAL: el formulario de Reservas no quedó completo o no coincide con el reclamo → " + malF.join("; ") + ". No se envió nada");
+    paso("revisión final: todo comprobado");
     if (!real) return { prueba: true, foto, estado: (notaCuenta ? "⚠️ " + notaCuenta + "\n" : "") + (await diagnostico(page)).estado };
     paso("enviar"); // 7. Enviar y leer el número de solicitud
     const nAl = alertas.length;
@@ -424,7 +462,7 @@ async function main() {
           const pagoTxt = pg.forma === "Cheque" ? " El pago se hará por cheque." : cuentaTxt ? ` El pago se depositará en ${cuentaTxt}.` : "";
           const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.${pagoTxt}`;
           await ref.update({ estado: "Enviado a aseguradora", liquidacion: { numeroAseg: res.numero }, notaAdmin: nota, actualizado: ahora,
-            historial: admin.firestore.FieldValue.arrayUnion({ estado: "Enviado a aseguradora", nota, fecha: ahora }), robot: { ...(r.robot || {}), estado: "enviado", numero: res.numero, fecha: ahora } });
+            historial: admin.firestore.FieldValue.arrayUnion({ estado: "Enviado a aseguradora", nota, fecha: ahora }), robot: { ...(r.robot || {}), bitacora: BIT.slice(), estado: "enviado", numero: res.numero, fecha: ahora } });
           const nombrePila = String(nomCli).split(" ")[0];
           // Plazo según Reservas: menos de RD$15,000 → 24 a 48 horas laborables; desde RD$15,000 → 5 a 7 días laborables
           const tasaUSD = Number(config.cobros && config.cobros.tasa) || 60;
@@ -436,20 +474,20 @@ async function main() {
           if (res.fotoAntes) await ntfyFoto(tema, `enviado-${d.id}.png`, res.fotoAntes);   // v16: foto del formulario tal como se envió (prueba de lo que recibió Reservas)
           ok++; console.log(`Reclamo ${d.id}: sometido.`);
         } else {
-          await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo: res.motivo, fecha: ahora } });
+          await ref.update({ robot: { ...(r.robot || {}), bitacora: BIT.slice(), estado: "dudoso", motivo: res.motivo, fecha: ahora } });
           await ntfy(tema, `⚠️ Reembolso de ${nomCli}: revisar en Reservas`, `El robot pulsó «Enviar» pero no vio el número de solicitud (${res.motivo}).\n\nNO se reintenta para no duplicarlo. Revise en Reservas si entró; si entró, ponga el número en el CRM; si no, sométalo a mano.`, { tags: ["warning"], priority: 4 });
           await ntfyFoto(tema, `dudoso-${d.id}.png`, res.foto); mal++;
         }
       } catch (e) {
         const motivo = e instanceof Alto ? e.message : `error técnico del robot${PASO ? " (paso: " + PASO + ")" : ""}: ` + String(e.message || e).split("\n")[0].slice(0, 200);
         if (e.pulsado) {   // ya se había pulsado «Enviar»: no se sabe si entró → dudoso, sin reintento
-          await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo, fecha: ahora } }).catch(() => {});
+          await ref.update({ robot: { ...(r.robot || {}), bitacora: BIT.slice(), estado: "dudoso", motivo, fecha: ahora } }).catch(() => {});
           await ntfy(tema, `⚠️ Reembolso de ${nomCli}: revisar en Reservas`, `El robot pulsó «Enviar» y luego falló (${motivo}).\n\nNO se reintenta para no duplicarlo. Revise en Reservas si entró; si entró, ponga el número en el CRM; si no, sométalo a mano.`, { tags: ["warning"], priority: 4 });
           mal++; continue;
         }
-        if (MODO === "real") await ref.update({ robot: { ...(r.robot || {}), estado: "error", motivo, fecha: ahora, version: VERSION } }).catch(() => {});
+        if (MODO === "real") await ref.update({ robot: { ...(r.robot || {}), bitacora: BIT.slice(), estado: "error", motivo, fecha: ahora, version: VERSION } }).catch(() => {});
         if (e.foto) await ntfyFoto(tema, `error-${d.id}.png`, e.foto);
-        await ntfy(tema, `🤖 No sometí el reembolso de ${nomCli}`, `${MODO === "prueba" ? "(Prueba) " : ""}Motivo: ${motivo}${e.estado ? "\n\n" + e.estado : ""}\n\nNo se envió nada a Reservas. El reclamo sigue en «Recibido» en el CRM: corríjalo o sométalo a mano. Si lo corrige en el portal, el robot lo vuelve a intentar solo.`, { tags: ["robot"], priority: 4 });
+        await ntfy(tema, `🤖 No sometí el reembolso de ${nomCli}`, `${MODO === "prueba" ? "(Prueba) " : ""}Motivo: ${motivo}${e.estado ? "\n\n" + e.estado : ""}\n\nNo se envió nada a Reservas. El reclamo sigue en «Recibido» en el CRM: corríjalo o sométalo a mano. Si lo corrige en el portal, el robot lo vuelve a intentar solo.${BIT.length ? "\n\n📋 Bitácora (últimos pasos):\n" + BIT.slice(-15).join("\n") : ""}`, { tags: ["robot"], priority: 4 });
         mal++; console.log(`Reclamo ${d.id}: no enviado. Motivo: ${motivoCorto(motivo)}.`);
       }
     }
