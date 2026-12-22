@@ -14,7 +14,7 @@
 const admin = require("firebase-admin");
 const { chromium } = require("playwright");
 
-const VERSION = 15;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
+const VERSION = 16;   // si el robot se corrige, los reclamos que fallaron con una versión anterior se reintentan solos
 const MODO = String(process.env.MODO || "").trim().toLowerCase();
 const URL_JUST = process.env.JUST_URL || "https://app.segurosreservas.com/RefundJust/home/index?idnumber=";
 const MAX_ARCHIVO = 5 * 1024 * 1024, MAX_TOTAL = 25 * 1024 * 1024;
@@ -33,7 +33,7 @@ let PASO = "";   // último paso del formulario (para decir dónde falló)
 // Clic en casillas y botones de Reservas: si Reservas los tiene ocultos (casilla con diseño propio), se pulsa por código o por su etiqueta
 async function clic(page, sel) {
   try { await page.click(sel, { force: true, timeout: 5000 }); return; } catch (e) {
-    const ok = await page.$eval(sel, (el) => { el.click(); return true; }).catch(() => false);
+    const ok = await page.$eval(sel, (el) => { el.click(); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return true; }).catch(() => false);
     if (ok) return;
     const lab = sel.startsWith("#") ? await page.$(`label[for="${sel.slice(1)}"]`) : null;
     if (lab) { await lab.click({ force: true }); return; }
@@ -144,7 +144,7 @@ async function diagnostico(page) {
 
 async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
   const ctx = await browser.newContext({ bypassCSP: true, viewport: { width: 420, height: 900 }, locale: "es-DO", timezoneId: "America/Santo_Domingo" });
-  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "", cuentaUsada = null;
+  const page = await ctx.newPage(); const alertas = []; page.setDefaultTimeout(15000); let notaCuenta = "", cuentaUsada = null, cuentaNueva = null;
   if (process.env.DEBUG) { page.on("pageerror", e => console.log("  PAGEERROR", e.message)); page.on("console", m => console.log("  CONSOLE", m.text())); }
   const t0 = Date.now(); const paso = (t) => { PASO = t; if (process.env.DEBUG) console.log("  ·", t, Math.round((Date.now() - t0) / 1000) + "s"); };
   page.on("dialog", async d => { alertas.push(d.message()); await d.accept().catch(() => {}); });
@@ -263,7 +263,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
         if (!bancoP) throw new Alto(`el banco «${P.banco || "(vacío)"}» no está en la lista de Reservas`);
         if (!(await page.isChecked("#other-account"))) { await clic(page, "#other-account"); await page.waitForTimeout(700); }
         await elegir(page, "#bank-list", bancos.find(o => o.t === bancoP).v);
-        await page.fill("#account-number", numP);
+        await page.fill("#account-number", numP);   // se escribe aquí y otra vez al final
         const tipos = await esperarOpciones(page, "#account-type-list", 8000);
         const tp = tipos.find(o => norm(o.t).includes(norm(P.tipoCuenta || "Ahorro").slice(0, 5))); if (!tp) throw new Alto(`el tipo de cuenta «${P.tipoCuenta}» no está en la lista de Reservas`);
         await elegir(page, "#account-type-list", tp.v);
@@ -276,7 +276,25 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
           if (!mc) throw new Alto(`la moneda de cuenta «${P.monedaCuenta}» no está en la lista de Reservas`);
           await elegir(page, "#currency-type-list", mc.v);
         }
-        paso("cuenta nueva");
+        // v16: se vuelve a escribir el número al final y se COMPRUEBA lo que de verdad quedó en el formulario de Reservas.
+        // Si algo no está (casilla «otra cuenta», banco, número, tipo o moneda), NO se envía.
+        await page.waitForTimeout(800);
+        await page.fill("#account-number", ""); await page.type("#account-number", numP, { delay: 30 });
+        await page.$eval("#account-number", (e) => { e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); e.dispatchEvent(new Event("blur", { bubbles: true })); });
+        await page.waitForTimeout(800);
+        const quedo = await page.evaluate(() => { const sel = (id) => { const e = document.querySelector(id); const o = e && e.options && e.options[e.selectedIndex]; return o ? o.text.trim() : ""; };
+          const n = document.querySelector("#account-number"); const r = n && n.getBoundingClientRect();
+          return { otra: !!(document.querySelector("#other-account") || {}).checked, banco: sel("#bank-list"), numero: n ? n.value : "", visible: !!(r && r.width > 0 && r.height > 0), tipo: sel("#account-type-list"), moneda: sel("#currency-type-list") }; });
+        const faltan = [];
+        if (!quedo.otra) faltan.push("la casilla «Ingresar otra cuenta» no quedó marcada");
+        if (dig(quedo.numero) !== numP) faltan.push(`el número de cuenta quedó «${quedo.numero || "vacío"}» y debía ser ••${ult4}`);
+        if (!quedo.visible) faltan.push("el campo del número de cuenta no está visible en el formulario");
+        if (!quedo.banco || /seleccion/i.test(quedo.banco)) faltan.push("no quedó banco elegido");
+        if (!quedo.tipo || /seleccion/i.test(quedo.tipo)) faltan.push("no quedó tipo de cuenta");
+        if (!quedo.moneda || /seleccion/i.test(quedo.moneda)) faltan.push("no quedó moneda de la cuenta");
+        if (faltan.length) throw new Alto("CUENTA NUEVA INCOMPLETA en el formulario de Reservas: " + faltan.join("; ") + ". No se envió nada");
+        cuentaNueva = { banco: quedo.banco, ult: dig(quedo.numero).slice(-4), tipo: quedo.tipo, moneda: quedo.moneda };
+        paso("cuenta nueva (verificada)");
       }
     }
     paso("documentos"); // 6. Documentos
@@ -328,7 +346,7 @@ async function someter(browser, rec, cedula, archivos, real, antesDeEnviar) {
     }
     const foto2 = await page.screenshot({ fullPage: false });
     if (!numero) return { dudoso: true, foto: foto2, motivo: alertas.slice(nAl).join(" ") || "no apareció la confirmación con el número de solicitud" };
-    return { numero, foto: foto2, notaCuenta, cuentaUsada };
+    return { numero, foto: foto2, fotoAntes: foto, notaCuenta, cuentaUsada, cuentaNueva };
   } catch (e) { const dg = await diagnostico(page); e.foto = dg.foto; e.estado = dg.estado; throw e; }
   finally { await ctx.close().catch(() => {}); }
 }
@@ -401,7 +419,8 @@ async function main() {
           const bonito = (b) => String(b || "").toLowerCase().replace(/(^|\s)(\S)/g, (m, e, l) => e + l.toUpperCase()).replace(/\b(De|Del|La|Y)\b/g, (w) => w.toLowerCase()).replace(/\bS\.?a\.?$/i, "S.A.").replace(/\bBhd\b/, "BHD");
           const delBanco = (b) => { const n = bonito(b); return /^banco/i.test(n) ? "del " + n : /^asociaci/i.test(n) ? "de la " + n : "de " + n; };
           const cuentaTxt = res.cuentaUsada ? `su cuenta ${delBanco(res.cuentaUsada.banco)} terminada en ${res.cuentaUsada.ult}, registrada en Seguros Reservas`
-            : pg.forma === "Cheque" ? "" : dig(pg.numero) ? `su cuenta ${pg.banco ? delBanco(pg.banco) : ""} terminada en ${dig(pg.numero).slice(-4)}, registrada en Seguros Reservas`.replace("  ", " ") : "";
+            : res.cuentaNueva ? `su cuenta ${delBanco(res.cuentaNueva.banco)} terminada en ${res.cuentaNueva.ult} (cuenta nueva que se registró en Seguros Reservas con este reclamo)`
+            : "";   // sin cuenta comprobada en el formulario no se le promete al cliente ninguna cuenta
           const pagoTxt = pg.forma === "Cheque" ? " El pago se hará por cheque." : cuentaTxt ? ` El pago se depositará en ${cuentaTxt}.` : "";
           const nota = `Número de solicitud en Seguros Reservas: ${res.numero}.${pagoTxt}`;
           await ref.update({ estado: "Enviado a aseguradora", liquidacion: { numeroAseg: res.numero }, notaAdmin: nota, actualizado: ahora,
@@ -414,6 +433,7 @@ async function main() {
           const cuentaCli = pagoTxt;
           const msgCli = `Hola, ${nombrePila}. Su reclamo de reembolso fue sometido a Seguros Reservas con la solicitud No. ${res.numero} (${totTxt}). ${plazo}; le avisamos en cuanto lo aprueben.${cuentaCli} También puede ver el estado en su portal de GEHCH.`;
           await ntfy(tema, `✅ Reembolso sometido a Reservas · No. ${res.numero}`, `${nomCli} · paciente ${r.paciente && r.paciente.nombre}\n${(r.procedimientos || []).length} servicio(s) · ${totTxt}${res.notaCuenta ? "\n\n🏦 " + res.notaCuenta : res.cuentaUsada ? `\n\n🏦 Depósito en: ${res.cuentaUsada.banco} ••${res.cuentaUsada.ult} (cuenta registrada en Reservas${r.pago && dig(r.pago.numero) ? ", la misma que dio el cliente" : ""})` : r.pago && r.pago.forma === "Cheque" ? "\n\n🏦 Pago por cheque" : r.pago && r.pago.numero ? `\n\n🏦 Depósito en: ${r.pago.banco} ••${dig(r.pago.numero).slice(-4)} (cuenta nueva, quedó registrada en Reservas)` : ""}\n\nMensaje para el cliente (WhatsApp):\n${msgCli}`, { tags: ["white_check_mark"] });
+          if (res.fotoAntes) await ntfyFoto(tema, `enviado-${d.id}.png`, res.fotoAntes);   // v16: foto del formulario tal como se envió (prueba de lo que recibió Reservas)
           ok++; console.log(`Reclamo ${d.id}: sometido.`);
         } else {
           await ref.update({ robot: { ...(r.robot || {}), estado: "dudoso", motivo: res.motivo, fecha: ahora } });
